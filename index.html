@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Truck Doctor Kalkulator</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 <style>
 :root {
   --bg: #f6f7f8;
@@ -106,10 +107,29 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:linear-gradient(160d
 .bn-row.net .val{color:#1cc87b;font-size:18px}
 .divider{height:1px;background:var(--line);margin:4px 0}
 
+/* SPEICHERN / PDF */
+.header{flex-wrap:wrap}
+.actions{display:flex;flex-wrap:wrap;gap:8px}
+.saved-box{display:none;margin-top:14px;padding:14px 18px;border:1px solid #d9dce1;border-radius:14px;background:#fff}
+.saved-box h3{font-size:14px;margin-bottom:8px}
+.saved-item{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #eceef1}
+.saved-item:last-child{border-bottom:none}
+.saved-item .n{flex:1;font-weight:600;font-size:14px}
+.saved-item .d{font-weight:400;font-size:12px;color:var(--muted)}
+.saved-empty{font-size:13px;color:var(--muted)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 18px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:50}
+.toast.show{opacity:1}
+.stand{display:none;font-size:12px;color:var(--muted);margin-top:4px}
+body.paper{background:#fff;padding:0}
+body.paper .tabs,body.paper .actions,body.paper .saved-box,body.paper .toast{display:none!important}
+body.paper .stand{display:block}
+body.paper .card{break-inside:avoid}
+
 /* PRINT */
 @media print{
   body{background:#fff;color:#000;padding:8px}
-  .tabs,.print-btn{display:none!important}
+  .tabs,.print-btn,.actions,.saved-box,.toast{display:none!important}
+  .stand{display:block}
   .panel{display:block!important}
   .card{border:1px solid #ccc;background:#f9f9f9;break-inside:avoid}
   .result-row .value,.marge-box .val,.jahres .val{color:#000!important}
@@ -131,10 +151,21 @@ input:focus,select:focus,textarea:focus{border-color:#111111!important;outline:n
         <div class="brand-sub">EK / VK / Marge &middot; Brutto&rarr;Netto Lohn</div>
       </div>
     </div>
-    <button class="print-btn" onclick="window.print()">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-      Drucken
-    </button>
+    <div class="actions">
+      <button class="print-btn" onclick="speichern()">💾 Speichern</button>
+      <button class="print-btn" onclick="zeigeGespeichert()">📂 Gespeichert <span id="savedCount"></span></button>
+      <button class="print-btn" onclick="pdfErstellen()">📄 PDF</button>
+      <button class="print-btn" onclick="drucken()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+        Drucken
+      </button>
+    </div>
+  </div>
+  <div class="stand" id="stand"></div>
+
+  <div class="saved-box" id="savedBox">
+    <h3>Gespeicherte Kalkulationen</h3>
+    <div id="savedList"></div>
   </div>
 
   <div class="tabs">
@@ -484,8 +515,73 @@ function switchTab(t){
   }
 }
 
+// ---------- Speichern ----------
+var KEY_AKTUELL='td_kalkulator_aktuell', KEY_LISTE='td_kalkulator_gespeichert';
+function felder(){ return Array.prototype.filter.call(document.querySelectorAll('input[id],select[id]'), function(el){ return !el.readOnly; }); }
+function lesen(k,fb){ try{ var x=JSON.parse(localStorage.getItem(k)); return x==null?fb:x; }catch(e){ return fb; } }
+function schreiben(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); return true; }catch(e){ return false; } }
+function esc(t){ return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
+function zustand(){ var z={}; felder().forEach(function(el){ z[el.id]=el.value; }); return z; }
+function laden(z){ if(!z) return; felder().forEach(function(el){ if(z[el.id]!=null) el.value=z[el.id]; }); calc(); calcBN(); }
+function autoSpeichern(){ schreiben(KEY_AKTUELL, zustand()); }
+document.addEventListener('input', autoSpeichern);
+document.addEventListener('change', autoSpeichern);
+
+function speichern(){
+  var name=prompt('Name für diese Kalkulation (z. B. Monteur oder Auftrag):', 'Kalkulation '+new Date().toLocaleDateString('de-DE'));
+  if(name===null) return;
+  name=name.trim()||('Kalkulation '+new Date().toLocaleDateString('de-DE'));
+  var liste=lesen(KEY_LISTE,[]);
+  var e={name:name, datum:new Date().toISOString(), werte:zustand()};
+  var i=liste.findIndex(function(x){ return x.name===name; });
+  if(i>=0){ if(!confirm('„'+name+'“ gibt es schon. Überschreiben?')) return; liste[i]=e; } else liste.unshift(e);
+  toast(schreiben(KEY_LISTE,liste) ? 'Gespeichert: '+name : 'Speichern nicht möglich (Speicher voll?)');
+  zeigeListe();
+}
+function zeigeGespeichert(){
+  var b=document.getElementById('savedBox');
+  b.style.display = b.style.display==='block' ? 'none' : 'block';
+  zeigeListe();
+}
+function zeigeListe(){
+  var liste=lesen(KEY_LISTE,[]);
+  document.getElementById('savedCount').textContent = liste.length ? '('+liste.length+')' : '';
+  document.getElementById('savedList').innerHTML = liste.length ? liste.map(function(e,i){
+    return '<div class="saved-item"><div class="n">'+esc(e.name)+'<div class="d">'+new Date(e.datum).toLocaleString('de-DE')+'</div></div>'+
+      '<button class="print-btn" onclick="oeffnen('+i+')">Öffnen</button>'+
+      '<button class="print-btn" onclick="loeschen('+i+')">Löschen</button></div>';
+  }).join('') : '<div class="saved-empty">Noch nichts gespeichert. Oben auf „Speichern“ tippen.</div>';
+}
+function oeffnen(i){ var e=lesen(KEY_LISTE,[])[i]; if(!e) return; laden(e.werte); autoSpeichern(); document.getElementById('savedBox').style.display='none'; toast('Geöffnet: '+e.name); }
+function loeschen(i){ var l=lesen(KEY_LISTE,[]); if(!l[i]||!confirm('„'+l[i].name+'“ löschen?')) return; l.splice(i,1); schreiben(KEY_LISTE,l); zeigeListe(); }
+
+// ---------- PDF und Drucken ----------
+function setzeStand(){ document.getElementById('stand').textContent='Stand: '+new Date().toLocaleString('de-DE'); }
+function drucken(){ setzeStand(); window.print(); }
+function pdfErstellen(){
+  if(typeof html2pdf==='undefined'){ toast('PDF-Funktion nicht geladen – bitte „Drucken“ → „Als PDF sichern“ nutzen'); return; }
+  setzeStand();
+  var teil = document.getElementById('panel-bn').classList.contains('active') ? 'Brutto-Netto' : 'EK-VK-Marge';
+  document.body.classList.add('paper');
+  html2pdf().set({
+    margin:8, filename:'Kalkulation_'+teil+'_'+new Date().toLocaleDateString('de-DE').replace(/\./g,'-')+'.pdf',
+    image:{type:'jpeg',quality:0.95}, html2canvas:{scale:2,backgroundColor:'#ffffff'},
+    jsPDF:{unit:'mm',format:'a4',orientation:'portrait'}, pagebreak:{mode:['css','legacy']}
+  }).from(document.querySelector('.wrap')).save()
+    .then(function(){ toast('PDF heruntergeladen'); })
+    .catch(function(){ toast('PDF konnte nicht erstellt werden'); })
+    .finally(function(){ document.body.classList.remove('paper'); });
+}
+function toast(msg){
+  var el=document.getElementById('toast');
+  if(!el){ el=document.createElement('div'); el.id='toast'; el.className='toast'; document.body.appendChild(el); }
+  el.textContent=msg; el.classList.add('show'); clearTimeout(el._t); el._t=setTimeout(function(){ el.classList.remove('show'); },2500);
+}
+
 calc();
 calcBN();
+laden(lesen(KEY_AKTUELL,null));
+zeigeListe();
 </script>
 </body>
 </html>
